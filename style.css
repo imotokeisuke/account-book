@@ -270,6 +270,26 @@ input[type="date"] { color-scheme: light; }
 .growth-stage-row .stage-info .stage-name { font-size: 0.85rem; font-weight: 600; color: var(--text-main); }
 .growth-stage-row .stage-info .stage-amount { font-size: 0.72rem; color: var(--text-muted); }
 
+/* ---------- Balance chart / Holdings ---------- */
+.chart-summary { font-size: 0.78rem; color: var(--text-muted); line-height: 1.6; }
+.chart-wrap.balance-chart-wrap { height: 240px; }
+.holdings-card { display: flex; flex-direction: column; gap: 10px; }
+.holdings-head { display: flex; align-items: center; justify-content: space-between; }
+.holdings-head h2 { font-family: var(--font-heading); font-size: 1.05rem; font-weight: 600; }
+.btn-small.invest { background: var(--accent); }
+.holdings-summary { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.78rem; color: var(--text-muted); }
+.holdings-summary b { font-family: var(--font-heading); color: var(--text-main); }
+.holding-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--surface-1); border: 1px solid var(--card-border); border-radius: var(--radius-sm); padding: 12px 14px; cursor: pointer; transition: var(--transition); }
+.holding-row:active { background: var(--surface-2); }
+.holding-name { font-size: 0.95rem; font-weight: 600; color: var(--text-main); }
+.holding-sub { font-size: 0.72rem; color: var(--text-muted); }
+.holding-cost { font-family: var(--font-heading); font-weight: 700; font-size: 0.98rem; white-space: nowrap; }
+.trade-tag { font-size: 0.65rem; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--card-border); }
+.trade-tag.buy { color: var(--accent); border-color: rgba(94,150,87,0.4); }
+.trade-tag.sell { color: var(--coral); border-color: rgba(226,121,75,0.4); }
+.preview-box { background: var(--surface-1); border: 1px dashed var(--card-border); border-radius: var(--radius-sm); padding: 10px 12px; font-size: 0.85rem; color: var(--text-muted); }
+.preview-box b { font-family: var(--font-heading); }
+
 /* ---------- Subtabs ---------- */
 .subtab-switch { display: flex; gap: 8px; background: var(--surface-1); border-radius: var(--radius-sm); padding: 4px; }
 .subtab-btn { flex: 1; background: none; border: none; color: var(--text-muted); font-size: 0.85rem; font-weight: 600; padding: 9px 4px; border-radius: 8px; cursor: pointer; transition: var(--transition); font-family: var(--font-body); }

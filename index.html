@@ -179,6 +179,14 @@
 
     <!-- ============ 家計簿 TAB ============ -->
     <section class="tab-panel" id="tab-kakeibo" data-tab="kakeibo">
+      <div class="glass-card chart-card">
+        <div class="chart-card-header">
+          <h2>収支の見通し</h2>
+          <p class="hint-text">残高の推移（点線は今日以降）</p>
+        </div>
+        <p class="chart-summary" id="balanceChartSummary"></p>
+        <div class="chart-wrap balance-chart-wrap"><canvas id="balanceChart"></canvas></div>
+      </div>
       <div class="month-nav">
         <button class="month-nav-btn" id="kakeiboPrevMonth" aria-label="前の月">‹</button>
         <div class="month-nav-label" id="kakeiboMonthLabel">2026年8月</div>
@@ -335,6 +343,7 @@
 
     <!-- ============ 投資 TAB ============ -->
     <section class="tab-panel" id="tab-invest" data-tab="invest">
+      <div class="glass-card holdings-card" id="holdingsCard"></div>
       <div class="stat-card glass-card accent-invest">
         <span class="stat-label">累計投資額</span>
         <div class="stat-amount"><span class="yen">¥</span><span id="investTotal">0</span></div>

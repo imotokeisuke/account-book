@@ -21,12 +21,15 @@ const KEYS = {
   metricsConfig: 'metricsConfig',
   creditGroupChecks: 'creditGroupChecks',
   growthStages: 'growthStages',
+  stockTrades: 'stockTrades',
   appTitle: 'appTitle',
   fixedLog: 'generatedFixedLog'
 };
 
 const CATEGORY_LABEL = { tsumitate: 'NISA（積立）', seicho: 'NISA（成長）', ideco: 'iDeCo' };
 const DEFAULT_CREDIT_NAMES = ['PayPay', '楽天', 'UFJ'];
+// 引き落とし日（毎月）の初期値。媒体の編集画面から変更できる
+const DEFAULT_PAY_DAY = { PayPay: 27, 楽天: 27, UFJ: 10 };
 
 const currencyFormatter = new Intl.NumberFormat('ja-JP');
 const fmt = n => currencyFormatter.format(Math.round(n || 0));
@@ -76,7 +79,7 @@ let useLimits = load(KEYS.useLimits, {});
 function loadPaymentMethods() {
   const raw = load(KEYS.methods, null);
   const withDefaults = (name, overrides = {}) => Object.assign(
-    { name, credit: DEFAULT_CREDIT_NAMES.includes(name), closingMode: 'monthEnd', closingDay: null },
+    { name, credit: DEFAULT_CREDIT_NAMES.includes(name), closingMode: 'monthEnd', closingDay: null, payDay: DEFAULT_PAY_DAY[name] || 27 },
     overrides
   );
   if (!raw || raw.length === 0) {
@@ -95,7 +98,8 @@ function loadPaymentMethods() {
     name: m.name,
     credit: !!m.credit,
     closingMode: m.closingMode || 'monthEnd',
-    closingDay: m.closingDay != null ? m.closingDay : null
+    closingDay: m.closingDay != null ? m.closingDay : null,
+    payDay: m.payDay != null ? m.payDay : (DEFAULT_PAY_DAY[m.name] || 27)
   }));
 }
 let paymentMethods = loadPaymentMethods();
@@ -105,6 +109,7 @@ let expenseData = load(KEYS.expense, []);
 let fixedCosts = load(KEYS.fixed, []);
 let investData = load(KEYS.invest, []);
 let investFixed = load(KEYS.investFixed, []);
+let stockTrades = load(KEYS.stockTrades, []);
 let metricsConfig = load(KEYS.metricsConfig, { custom: [], hiddenBase: [] });
 let creditGroupChecks = load(KEYS.creditGroupChecks, {});
 let appTitle = load(KEYS.appTitle, '家計簿');
@@ -126,6 +131,7 @@ function saveAll() {
   save(KEYS.metricsConfig, metricsConfig);
   save(KEYS.creditGroupChecks, creditGroupChecks);
   save(KEYS.growthStages, growthStages);
+  save(KEYS.stockTrades, stockTrades);
   save(KEYS.appTitle, appTitle);
 }
 
@@ -157,15 +163,19 @@ function usageAttributionMonthOf(item) {
   return monthKeyOf(item.date);
 }
 // 家計簿上の支出計上月（実際の引き落とし月）＝利用計上月の翌月
+// 現金などクレジット以外は支払った当月・当日。クレジットのみ翌月（引き落とし日）に計上する
 function settlementMonthOf(item) {
+  const pm = methodConfigOf(item.method);
+  if (!pm || !pm.credit) return monthKeyOf(item.date);
   return addMonths(usageAttributionMonthOf(item), 1);
 }
 function settlementDateOf(item) {
+  const pm = methodConfigOf(item.method);
+  if (!pm || !pm.credit) return item.date;
   const sm = settlementMonthOf(item);
-  if (sm === monthKeyOf(item.date)) return item.date;
   const [y, m] = sm.split('-').map(Number);
-  const day = Math.min(parseInt(item.date.split('-')[2], 10), daysInMonth(y, m));
-  return `${sm}-${pad2(day)}`;
+  const payDay = parseInt(pm.payDay, 10) || parseInt(item.date.split('-')[2], 10);
+  return `${sm}-${pad2(Math.min(payDay, daysInMonth(y, m)))}`;
 }
 function usageAttributionDateOf(item) {
   const am = usageAttributionMonthOf(item);
@@ -185,6 +195,7 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tabTarget === tab));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.dataset.tab === tab));
   if (tab === 'data') renderDataTab();
+  if (tab === 'kakeibo') renderBalanceChart();
 }
 
 document.querySelectorAll('.subtab-switch').forEach(group => {
@@ -678,7 +689,7 @@ function openMethodsModal() {
 
   const renderList = () => paymentMethods.map((m, idx) => `
     <div class="metric-manage-item">
-      <span>${escapeHTML(m.name)} ${m.credit ? `<span class="credit-tag">${methodSettlementLabel(m)}</span>` : ''}</span>
+      <span>${escapeHTML(m.name)} ${m.credit ? `<span class="credit-tag">${methodSettlementLabel(m)}</span><span class="credit-tag">翌${m.payDay || 27}日払い</span>` : ''}</span>
       <span class="method-row-actions">
         <button class="btn-text edit-metric" data-idx="${idx}">編集</button>
         <button class="del-metric" data-idx="${idx}" ${paymentMethods.length <= 1 ? 'disabled' : ''}>削除</button>
@@ -710,6 +721,10 @@ function openMethodsModal() {
         <input type="number" id="closingDayInput" min="1" max="31" value="${m.closingDay || 15}">
         <p class="hint-text">締め日以前の利用は翌月払い、締め日を過ぎた利用は翌々月払いになります。</p>
       </div>
+      <div class="form-group" style="margin-top:8px;">
+        <label for="payDayInput">引き落とし日（毎月・グラフの変動日に使います）</label>
+        <input type="number" id="payDayInput" min="1" max="31" value="${m.payDay || 27}">
+      </div>
     </div>
     ${editingIdx !== null ? '<button type="button" class="btn-text" id="cancelEditMethodBtn">編集をキャンセル</button>' : ''}
   `;
@@ -737,14 +752,16 @@ function openMethodsModal() {
       const credit = document.getElementById('newMethodCredit').checked;
       const closingMode = document.getElementById('closingModeSelect').value;
       const closingDay = closingMode === 'custom' ? (parseInt(document.getElementById('closingDayInput').value, 10) || 15) : null;
+      const payDay = Math.min(31, Math.max(1, parseInt(document.getElementById('payDayInput').value, 10) || 27));
       if (editingIdx === null) {
         if (!val || paymentMethods.some(m => m.name === val)) return;
-        paymentMethods.push({ name: val, credit, closingMode, closingDay });
+        paymentMethods.push({ name: val, credit, closingMode, closingDay, payDay });
       } else {
         const m = paymentMethods[editingIdx];
         m.credit = credit;
         m.closingMode = closingMode;
         m.closingDay = closingDay;
+        m.payDay = payDay;
         editingIdx = null;
       }
       saveAll();
@@ -1206,11 +1223,152 @@ function toggleExpenseOrUseChecked(id) {
   if (it) { it.checked = !it.checked; saveAll(); renderKakeiboTab(); }
 }
 
+
+/* ---------------------------------------------------------
+   家計簿：収支の見通し（残高の折れ線グラフ）
+   - 現金などは支出した当日、クレジットは引き落とし日に残高が変動する
+   - 今日を基準に「前2ヶ月〜先3ヶ月」の6ヶ月を表示（点線＝今日以降の見込み）
+--------------------------------------------------------- */
+let balanceChart = null;
+const BALANCE_PAST_MONTHS = 2;
+const BALANCE_FUTURE_MONTHS = 3;
+
+function isKakeiboTabActive() {
+  return document.querySelector('.tab-panel[data-tab="kakeibo"]').classList.contains('active');
+}
+
+function buildBalanceSeries() {
+  const cur = currentMonthKey();
+  const startYm = addMonths(cur, -BALANCE_PAST_MONTHS);
+  const endYm = addMonths(cur, BALANCE_FUTURE_MONTHS);
+  // 今月以降の固定費も見通しに含めるため、先の月の分まで生成しておく
+  for (let i = 0; i <= BALANCE_FUTURE_MONTHS; i++) ensureKakeiboFixedForMonth(addMonths(cur, i));
+
+  const start = `${startYm}-01`;
+  const [ey, em] = endYm.split('-').map(Number);
+  const end = `${endYm}-${pad2(daysInMonth(ey, em))}`;
+
+  const events = [];
+  incomeData.forEach(i => events.push({ date: i.date, delta: i.price, name: i.name }));
+  expenseData.forEach(i => events.push({ date: i.date, delta: -i.price, name: i.name }));
+  useData.forEach(i => events.push({ date: settlementDateOf(i), delta: -i.price, name: i.name + (isCreditMethod(i.method) ? '（' + i.method + '引き落とし）' : '') }));
+
+  let balance = 0;
+  const byDate = {};
+  const namesByDate = {};
+  events.forEach(e => {
+    if (e.date < start) { balance += e.delta; return; }
+    if (e.date > end) return;
+    byDate[e.date] = (byDate[e.date] || 0) + e.delta;
+    (namesByDate[e.date] = namesByDate[e.date] || []).push({ name: e.name, delta: e.delta });
+  });
+
+  const [sy, sm] = startYm.split('-').map(Number);
+  const labels = [];
+  const values = [];
+  const cursor = new Date(sy, sm - 1, 1);
+  for (;;) {
+    const ds = `${cursor.getFullYear()}-${pad2(cursor.getMonth() + 1)}-${pad2(cursor.getDate())}`;
+    if (ds > end) break;
+    balance += byDate[ds] || 0;
+    labels.push(ds);
+    values.push(balance);
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return { labels, values, namesByDate, todayIdx: labels.indexOf(todayStr()) };
+}
+
+function renderBalanceChart() {
+  if (typeof Chart === 'undefined') return;
+  const canvas = document.getElementById('balanceChart');
+  if (!canvas) return;
+  const { labels, values, namesByDate, todayIdx } = buildBalanceSeries();
+  const yenShort = v => (Math.abs(v) >= 10000 ? (v / 10000) + '万' : v) ;
+
+  // サマリー（今日の残高・最低残高・期末の残高）
+  let summary = '';
+  if (todayIdx >= 0) {
+    let minV = Infinity, minI = todayIdx;
+    for (let i = todayIdx; i < values.length; i++) if (values[i] < minV) { minV = values[i]; minI = i; }
+    const md = labels[minI].slice(5).replace('-', '/').replace(/^0/, '').replace('/0', '/');
+    const lastLabel = formatMonthLabel(labels[labels.length - 1].slice(0, 7));
+    summary = `今日 ¥${fmt(values[todayIdx])} → ${lastLabel}末 ¥${fmt(values[values.length - 1])}　最低 ¥${fmt(minV)}（${md}）`;
+  }
+  document.getElementById('balanceChartSummary').textContent = summary;
+
+  const todayLine = {
+    id: 'todayLine',
+    afterDatasetsDraw(chart) {
+      const pt = chart.getDatasetMeta(0).data[todayIdx];
+      if (!pt) return;
+      const { ctx, chartArea } = chart;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(226,121,75,0.85)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(pt.x, chartArea.top); ctx.lineTo(pt.x, chartArea.bottom); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#e2794b'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('今日', pt.x, chartArea.top + 10);
+      ctx.restore();
+    }
+  };
+
+  if (balanceChart) balanceChart.destroy();
+  balanceChart = new Chart(canvas.getContext('2d'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{
+        data: values,
+        borderColor: '#8a6cc0',
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+        tension: 0,
+        fill: { target: { value: 0 }, above: 'rgba(138,108,192,0.14)', below: 'rgba(209,89,74,0.16)' },
+        segment: { borderDash: c => (c.p0DataIndex >= todayIdx ? [5, 4] : undefined) }
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: items => { const l = labels[items[0].dataIndex]; return `${parseInt(l.slice(5, 7), 10)}月${parseInt(l.slice(8), 10)}日`; },
+            label: c => '残高 ¥' + fmt(c.raw),
+            afterBody: items => {
+              const ev = namesByDate[labels[items[0].dataIndex]] || [];
+              return ev.slice(0, 5).map(e => `${e.delta >= 0 ? '+' : '-'}¥${fmt(Math.abs(e.delta))} ${e.name}`);
+            }
+          }
+        }
+      },
+      scales: {
+        x: {
+          grid: { color: c => (labels[c.index] && labels[c.index].endsWith('-01') ? 'rgba(90,70,45,0.12)' : 'transparent') },
+          ticks: {
+            autoSkip: false, maxRotation: 0, color: '#8a7c6c', font: { size: 10 },
+            callback: (v, i) => (labels[i] && labels[i].endsWith('-01') ? parseInt(labels[i].slice(5, 7), 10) + '月' : '')
+          }
+        },
+        y: {
+          grid: { color: c => (c.tick.value === 0 ? 'rgba(90,70,45,0.45)' : 'rgba(90,70,45,0.08)') },
+          ticks: { color: '#8a7c6c', font: { size: 10 }, callback: v => '¥' + yenShort(v) }
+        }
+      }
+    },
+    plugins: [todayLine]
+  });
+}
+
 function renderKakeiboTab() {
   document.getElementById('kakeiboMonthLabel').textContent = formatMonthLabel(kakeiboViewMonth);
   const ym = kakeiboViewMonth;
   // 固定費は支出日（設定した「毎月の日にち」）を迎えていなくても、表示中の月の記録として計上する
   ensureKakeiboFixedForMonth(ym);
+  if (isKakeiboTabActive()) renderBalanceChart();
 
   const monthIncome = incomeData.filter(i => monthKeyOf(i.date) === ym);
   const monthExpenseManual = expenseData.filter(i => monthKeyOf(i.date) === ym);
@@ -1383,7 +1541,207 @@ function openInvestEditModal(id) {
   });
 }
 
+/* ---------------------------------------------------------
+   投資：個別株（保有株・売却損益）
+   - 購入時に株価と株数を入力すると、同じ銘柄は自動で合算して平均取得単価を計算する（移動平均法）
+   - 保有株をタップして売却株数と売却時の株価を入力すると、損益（売却株価 − 平均取得単価）× 売却株数 を記録する
+--------------------------------------------------------- */
+const fmtPrice = n => new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 }).format(n || 0);
+const fmtShares = n => new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 4 }).format(n || 0);
+const signedYen = n => `${n >= 0 ? '+' : '-'}¥${fmt(Math.abs(n))}`;
+const pnlClass = n => (n >= 0 ? 'amt-plus' : 'amt-minus');
+
+function computeHoldings() {
+  const sorted = stockTrades.map((t, i) => ({ ...t, _i: i })).sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    if (a.type !== b.type) return a.type === 'buy' ? -1 : 1;
+    return a._i - b._i;
+  });
+  const map = {};
+  const sales = [];
+  sorted.forEach(t => {
+    const h = map[t.name] || (map[t.name] = { name: t.name, shares: 0, cost: 0 });
+    if (t.type === 'buy') {
+      h.shares += t.shares;
+      h.cost += t.price * t.shares;
+    } else {
+      const sold = Math.min(t.shares, h.shares);
+      const avg = h.shares > 0 ? h.cost / h.shares : 0;
+      sales.push({ ...t, soldShares: sold, avgCost: avg, pnl: (t.price - avg) * sold });
+      h.shares -= sold;
+      h.cost -= avg * sold;
+      if (h.shares < 1e-9) { h.shares = 0; h.cost = 0; }
+    }
+  });
+  const holdings = Object.values(map).filter(h => h.shares > 0).map(h => ({ ...h, avg: h.cost / h.shares }));
+  sales.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  return { holdings, sales };
+}
+
+function renderHoldings() {
+  const el = document.getElementById('holdingsCard');
+  if (!el) return;
+  const { holdings, sales } = computeHoldings();
+  const totalCost = holdings.reduce((s, h) => s + h.cost, 0);
+  const realized = sales.reduce((s, x) => s + x.pnl, 0);
+  const rows = holdings.length === 0
+    ? '<div class="empty-state">保有株はまだありません。「＋購入」から記録できます。</div>'
+    : holdings.map(h => `
+      <div class="holding-row" data-name="${escapeHTML(h.name)}">
+        <div class="item-info">
+          <div class="holding-name">${escapeHTML(h.name)}</div>
+          <div class="holding-sub">${fmtShares(h.shares)}株 ・ 平均取得 ¥${fmtPrice(h.avg)}</div>
+        </div>
+        <div class="holding-cost">¥${fmt(h.cost)}</div>
+      </div>`).join('');
+  el.innerHTML = `
+    <div class="holdings-head">
+      <h2>保有株</h2>
+      <button class="btn-small invest" id="addStockBtn">＋ 購入</button>
+    </div>
+    <div class="holdings-summary">
+      <span>取得額合計 <b>¥${fmt(totalCost)}</b></span>
+      <span>売却損益（累計） <b class="${pnlClass(realized)}">${signedYen(realized)}</b></span>
+    </div>
+    <div class="history-list" style="gap:8px;">${rows}</div>
+    <button class="btn-text" id="stockHistoryBtn">取引履歴・売却損益を見る</button>`;
+  document.getElementById('addStockBtn').addEventListener('click', () => openStockBuyModal(''));
+  document.getElementById('stockHistoryBtn').addEventListener('click', openStockHistoryModal);
+  el.querySelectorAll('.holding-row').forEach(r => r.addEventListener('click', () => openHoldingModal(r.dataset.name)));
+}
+
+function openStockBuyModal(prefillName) {
+  const names = [...new Set(stockTrades.map(t => t.name))];
+  openModal(`
+    <h3>株を購入（記録）</h3>
+    <div class="form-group"><label for="sbName">銘柄名（コードでも可）</label>
+      <input type="text" id="sbName" list="sbNameList" placeholder="例: トヨタ 7203" value="${escapeHTML(prefillName)}">
+      <datalist id="sbNameList">${names.map(n => `<option value="${escapeHTML(n)}">`).join('')}</datalist></div>
+    <div class="form-row">
+      <div class="form-group half"><label for="sbPrice">購入時の株価 (¥)</label><input type="number" id="sbPrice" min="0" step="any" inputmode="decimal" placeholder="2500"></div>
+      <div class="form-group half"><label for="sbShares">株数</label><input type="number" id="sbShares" min="0" step="any" inputmode="decimal" placeholder="100"></div>
+    </div>
+    <div class="form-group"><label for="sbDate">購入日</label><input type="date" id="sbDate" value="${todayStr()}"></div>
+    <div class="form-group"><label for="sbMemo">メモ</label><input type="text" id="sbMemo" placeholder="任意"></div>
+    <div class="preview-box" id="sbPreview">取得額：¥0</div>
+    <div class="modal-actions">
+      <button class="btn-danger" id="sbCancel">キャンセル</button>
+      <button class="btn-primary accent-invest-bg" id="sbSave"><span>購入を記録</span></button>
+    </div>`);
+  const upd = () => {
+    const p = parseFloat(document.getElementById('sbPrice').value) || 0;
+    const q = parseFloat(document.getElementById('sbShares').value) || 0;
+    document.getElementById('sbPreview').innerHTML = `取得額：<b>¥${fmt(p * q)}</b>`;
+  };
+  document.getElementById('sbPrice').addEventListener('input', upd);
+  document.getElementById('sbShares').addEventListener('input', upd);
+  document.getElementById('sbCancel').addEventListener('click', closeModal);
+  document.getElementById('sbSave').addEventListener('click', () => {
+    const name = document.getElementById('sbName').value.trim();
+    const price = parseFloat(document.getElementById('sbPrice').value);
+    const shares = parseFloat(document.getElementById('sbShares').value);
+    const date = document.getElementById('sbDate').value;
+    const memo = document.getElementById('sbMemo').value.trim();
+    if (!name || !(price > 0) || !(shares > 0) || !date) return;
+    stockTrades.push({ id: genId(), type: 'buy', name, price, shares, date, memo });
+    saveAll();
+    renderInvestTab();
+    closeModal();
+  });
+}
+
+function openHoldingModal(name) {
+  const h = computeHoldings().holdings.find(x => x.name === name);
+  if (!h) return;
+  openModal(`
+    <h3>${escapeHTML(h.name)}</h3>
+    <div class="metric-manage-list">
+      <div class="metric-manage-item"><span>保有株数</span><span>${fmtShares(h.shares)}株</span></div>
+      <div class="metric-manage-item"><span>平均取得単価</span><span>¥${fmtPrice(h.avg)}</span></div>
+      <div class="metric-manage-item"><span>取得額</span><span>¥${fmt(h.cost)}</span></div>
+    </div>
+    <div class="form-group"><label>売却する場合</label></div>
+    <div class="form-row">
+      <div class="form-group half"><label for="shShares">売却株数</label><input type="number" id="shShares" min="0" step="any" inputmode="decimal" max="${h.shares}" placeholder="最大 ${fmtShares(h.shares)}"></div>
+      <div class="form-group half"><label for="shPrice">売却時の株価 (¥)</label><input type="number" id="shPrice" min="0" step="any" inputmode="decimal" placeholder="2800"></div>
+    </div>
+    <div class="form-group"><label for="shDate">売却日</label><input type="date" id="shDate" value="${todayStr()}"></div>
+    <div class="form-group"><label for="shMemo">メモ</label><input type="text" id="shMemo" placeholder="任意"></div>
+    <div class="preview-box" id="shPreview">損益：入力すると表示されます</div>
+    <div class="modal-actions">
+      <button class="btn-danger" id="shBuyMore">買い増し</button>
+      <button class="btn-primary accent-invest-bg" id="shSave"><span>売却を記録</span></button>
+    </div>
+    <button class="btn-text" id="shClose">閉じる</button>`);
+  const upd = () => {
+    const q = parseFloat(document.getElementById('shShares').value) || 0;
+    const p = parseFloat(document.getElementById('shPrice').value);
+    if (!q || isNaN(p)) { document.getElementById('shPreview').textContent = '損益：入力すると表示されます'; return; }
+    const pnl = (p - h.avg) * Math.min(q, h.shares);
+    document.getElementById('shPreview').innerHTML = `損益：<b class="${pnlClass(pnl)}">${signedYen(pnl)}</b>（売却額 ¥${fmt(p * Math.min(q, h.shares))}）`;
+  };
+  document.getElementById('shShares').addEventListener('input', upd);
+  document.getElementById('shPrice').addEventListener('input', upd);
+  document.getElementById('shClose').addEventListener('click', closeModal);
+  document.getElementById('shBuyMore').addEventListener('click', () => openStockBuyModal(h.name));
+  document.getElementById('shSave').addEventListener('click', () => {
+    const shares = parseFloat(document.getElementById('shShares').value);
+    const price = parseFloat(document.getElementById('shPrice').value);
+    const date = document.getElementById('shDate').value;
+    const memo = document.getElementById('shMemo').value.trim();
+    if (!(shares > 0) || isNaN(price) || price < 0 || !date) return;
+    if (shares > h.shares + 1e-9) { alert(`保有株数（${fmtShares(h.shares)}株）を超えています。`); return; }
+    stockTrades.push({ id: genId(), type: 'sell', name: h.name, price, shares, date, memo });
+    saveAll();
+    const pnl = (price - h.avg) * shares;
+    renderInvestTab();
+    document.getElementById('modalContent').innerHTML = `
+      <div class="modal-close"></div>
+      <h3>売却を記録しました</h3>
+      <div class="metric-manage-list">
+        <div class="metric-manage-item"><span>${escapeHTML(h.name)}</span><span>${fmtShares(shares)}株 × ¥${fmtPrice(price)}</span></div>
+        <div class="metric-manage-item"><span>平均取得単価</span><span>¥${fmtPrice(h.avg)}</span></div>
+        <div class="metric-manage-item"><span>売却損益</span><span class="${pnlClass(pnl)}"><b>${signedYen(pnl)}</b></span></div>
+      </div>
+      <div class="modal-actions"><button class="btn-primary accent-invest-bg" id="shDone"><span>閉じる</span></button></div>`;
+    document.getElementById('shDone').addEventListener('click', closeModal);
+  });
+}
+
+function openStockHistoryModal() {
+  const { sales } = computeHoldings();
+  const realized = sales.reduce((s, x) => s + x.pnl, 0);
+  const salesById = Object.fromEntries(sales.map(x => [x.id, x]));
+  const trades = stockTrades.map((t, i) => ({ ...t, _i: i })).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b._i - a._i));
+  const rows = trades.length === 0 ? '<div class="empty-state">取引はまだありません。</div>' : trades.map(t => {
+    const sale = salesById[t.id];
+    const right = t.type === 'sell' && sale
+      ? `<span class="${pnlClass(sale.pnl)}"><b>${signedYen(sale.pnl)}</b></span>`
+      : `<span>¥${fmt(t.price * t.shares)}</span>`;
+    return `<div class="metric-manage-item trade-row" data-id="${t.id}" style="cursor:pointer;">
+      <div class="item-info">
+        <div class="item-name"><span class="trade-tag ${t.type}">${t.type === 'buy' ? '購入' : '売却'}</span> ${escapeHTML(t.name)}</div>
+        <div class="item-meta">${t.date} ・ ${fmtShares(t.shares)}株 × ¥${fmtPrice(t.price)}${t.memo ? ' ・ ' + escapeHTML(t.memo) : ''}</div>
+      </div>${right}</div>`;
+  }).join('');
+  openModal(`
+    <h3>取引履歴・売却損益</h3>
+    <div class="preview-box">売却損益（累計）：<b class="${pnlClass(realized)}">${signedYen(realized)}</b>
+      <div class="hint-text">損益＝（売却株価 − 売却時点の平均取得単価）× 売却株数。行をタップすると削除できます。</div></div>
+    <div class="metric-manage-list breakdown-monthly-list">${rows}</div>
+    <div class="modal-actions"><button class="btn-primary accent-invest-bg" id="shHistClose"><span>閉じる</span></button></div>`);
+  document.getElementById('shHistClose').addEventListener('click', closeModal);
+  document.querySelectorAll('.trade-row').forEach(r => r.addEventListener('click', () => {
+    if (!confirm('この取引を削除しますか？（平均取得単価や損益は自動で再計算されます）')) return;
+    stockTrades = stockTrades.filter(t => t.id !== r.dataset.id);
+    saveAll();
+    renderInvestTab();
+    openStockHistoryModal();
+  }));
+}
+
 function renderInvestTab() {
+  renderHoldings();
   const byCategory = { tsumitate: 0, seicho: 0, ideco: 0 };
   investData.forEach(i => { byCategory[i.category] = (byCategory[i.category] || 0) + i.price; });
   const total = byCategory.tsumitate + byCategory.seicho + byCategory.ideco;
