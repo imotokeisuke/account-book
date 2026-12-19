@@ -1551,8 +1551,8 @@ const fmtShares = n => new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 4
 const signedYen = n => `${n >= 0 ? '+' : '-'}¥${fmt(Math.abs(n))}`;
 const pnlClass = n => (n >= 0 ? 'amt-plus' : 'amt-minus');
 
-function computeHoldings() {
-  const sorted = stockTrades.map((t, i) => ({ ...t, _i: i })).sort((a, b) => {
+function computeHoldings(trades = stockTrades) {
+  const sorted = trades.map((t, i) => ({ ...t, _i: i })).sort((a, b) => {
     if (a.date !== b.date) return a.date < b.date ? -1 : 1;
     if (a.type !== b.type) return a.type === 'buy' ? -1 : 1;
     return a._i - b._i;
@@ -1733,7 +1733,12 @@ function openStockHistoryModal() {
   document.getElementById('shHistClose').addEventListener('click', closeModal);
   document.querySelectorAll('.trade-row').forEach(r => r.addEventListener('click', () => {
     if (!confirm('この取引を削除しますか？（平均取得単価や損益は自動で再計算されます）')) return;
-    stockTrades = stockTrades.filter(t => t.id !== r.dataset.id);
+    const remaining = stockTrades.filter(t => t.id !== r.dataset.id);
+    if (computeHoldings(remaining).sales.some(x => x.soldShares < x.shares - 1e-9)) {
+      alert('この取引を削除すると、保有株数を超える売却が残ってしまうため削除できません。先に該当する売却の記録を削除してください。');
+      return;
+    }
+    stockTrades = remaining;
     saveAll();
     renderInvestTab();
     openStockHistoryModal();
