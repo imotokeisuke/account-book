@@ -1271,7 +1271,11 @@ function fitStatAmounts() {
     const grid = document.querySelector(sel);
     if (grid) fitAmountGroup(Array.from(grid.querySelectorAll('.stat-amount')));
   });
-  document.querySelectorAll('#dataSummaryGrid .metric-card .stat-amount').forEach(el => fitAmountGroup([el]));
+  const total = document.getElementById('assetsTotal');
+  if (total) fitAmountGroup([total]);
+  fitAmountGroup(Array.from(document.querySelectorAll('#assetsLegend .legend-amt, #assetsCustom .legend-amt')));
+  const gamanAmt = document.getElementById('gamanTotalAmt');
+  if (gamanAmt) fitAmountGroup([gamanAmt]);
 }
 window.addEventListener('resize', fitStatAmounts);
 
@@ -2143,19 +2147,7 @@ function renderDataTab() {
   }
   const metrics = getAllMetrics();
 
-  const grid = document.getElementById('dataSummaryGrid');
-  grid.innerHTML = metrics.map(m => `
-    <div class="metric-card ${m.key === 'total_assets' ? 'wide' : ''}" data-key="${m.key}">
-      <span class="stat-label">${escapeHTML(m.label)}</span>
-      <div class="stat-amount"><span class="yen">¥</span>${fmt(getMetricValueAsOf(m.key, cutoff))}</div>
-    </div>`).join('');
-  fitStatAmounts();
-  grid.querySelectorAll('.metric-card').forEach(card => {
-    card.addEventListener('click', () => {
-      const metric = metrics.find(m => m.key === card.dataset.key);
-      if (metric) openMetricBreakdownModal(metric, cutoff);
-    });
-  });
+  renderAssetsCard(metrics, cutoff);
 
   const select = document.getElementById('chartMetricSelect');
   const prevVal = select.value;
@@ -2166,7 +2158,99 @@ function renderDataTab() {
   select.onchange = () => renderTrendChart(select.value);
 
   renderStrengthChart();
+
+  // 我慢金額（累計）は我慢強さのグラフと同じカードに表示する
+  const gamanMetric = metrics.find(m => m.key === 'gaman');
+  const gamanRow = document.getElementById('gamanTotalRow');
+  gamanRow.classList.toggle('hidden', !gamanMetric);
+  if (gamanMetric) {
+    document.getElementById('gamanTotalAmt').textContent = '¥' + fmt(getMetricValueAsOf('gaman', cutoff));
+    gamanRow.onclick = () => openMetricBreakdownModal(gamanMetric, cutoff);
+  }
+  fitStatAmounts();
   renderMetricManageUI(metrics);
+}
+
+// 貯金・NISA・iDeCo を円グラフにし、各金額（総資産を含む）をグラフの横に並べて表示する
+let assetsDonut = null;
+const ASSET_SLICES = [
+  { key: 'savings', short: '貯金', color: '#8a6cc0' },
+  { key: 'nisa', short: 'NISA', color: '#5e9657' },
+  { key: 'ideco', short: 'iDeCo', color: '#d98bc0' }
+];
+function renderAssetsCard(metrics, cutoff) {
+  const find = k => metrics.find(m => m.key === k);
+  const val = k => getMetricValueAsOf(k, cutoff);
+  const amtHTML = v => `${v < 0 ? '-' : ''}¥${fmt(Math.abs(v))}`;
+
+  const totalMetric = find('total_assets');
+  const totalRow = document.getElementById('assetsTotalRow');
+  totalRow.classList.toggle('hidden', !totalMetric);
+  if (totalMetric) {
+    const t = val('total_assets');
+    const el = document.getElementById('assetsTotal');
+    el.textContent = amtHTML(t);
+    el.classList.toggle('neg', t < 0);
+  }
+
+  const slices = ASSET_SLICES.filter(sl => find(sl.key)).map(sl => ({ ...sl, value: val(sl.key) }));
+  const pieSum = slices.reduce((sum, sl) => sum + Math.max(0, sl.value), 0);
+  const pct = sl => (pieSum > 0 && sl.value > 0 ? Math.round((sl.value / pieSum) * 1000) / 10 : 0);
+
+  document.getElementById('assetsLegend').innerHTML = slices.map(sl => `
+    <div class="legend-row metric-row" data-key="${sl.key}">
+      <div class="legend-name">
+        <span class="legend-label"><span class="dot" style="background:${sl.color}"></span>${sl.short}</span>
+        <small class="legend-pct">${sl.value > 0 ? pct(sl) + '%' : '—'}</small>
+      </div>
+      <div class="legend-amt-cell"><span class="legend-amt ${sl.value < 0 ? 'neg' : ''}">${amtHTML(sl.value)}</span></div>
+    </div>`).join('');
+
+  // 合成指標（ユーザーが追加したもの）は円グラフに含めず、金額だけコンパクトに表示
+  const customs = metrics.filter(m => m.custom);
+  const customWrap = document.getElementById('assetsCustom');
+  customWrap.classList.toggle('hidden', customs.length === 0);
+  customWrap.innerHTML = customs.map(m => `
+    <div class="legend-row metric-row" data-key="${m.key}">
+      <div class="legend-name"><span class="legend-label">${escapeHTML(m.label)}</span></div>
+      <div class="legend-amt-cell"><span class="legend-amt">${amtHTML(val(m.key))}</span></div>
+    </div>`).join('');
+
+  document.querySelectorAll('#assetsCard .metric-row').forEach(row => {
+    row.addEventListener('click', () => {
+      const metric = metrics.find(m => m.key === row.dataset.key);
+      if (metric) openMetricBreakdownModal(metric, cutoff);
+    });
+  });
+
+  // 円グラフ（マイナスの項目は 0 として扱う。全て 0 のときはグレーのリングを表示）
+  const canvas = document.getElementById('assetsDonut');
+  if (assetsDonut) assetsDonut.destroy();
+  if (typeof Chart === 'undefined') return;
+  const empty = pieSum <= 0;
+  assetsDonut = new Chart(canvas.getContext('2d'), {
+    type: 'doughnut',
+    data: {
+      labels: empty ? ['データなし'] : slices.map(sl => sl.short),
+      datasets: [{
+        data: empty ? [1] : slices.map(sl => Math.max(0, sl.value)),
+        backgroundColor: empty ? ['#e8dfd2'] : slices.map(sl => sl.color),
+        borderColor: '#fff', borderWidth: 2, hoverOffset: 3
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false, cutout: '62%', animation: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          enabled: !empty,
+          callbacks: {
+            label: c => { const sl = slices[c.dataIndex]; return `${sl.short} ¥${fmt(sl.value)}（${pct(sl)}%）`; }
+          }
+        }
+      }
+    }
+  });
 }
 
 function renderTrendChart(metricKey) {

@@ -21,11 +21,6 @@
 </head>
 <body>
 
-<div class="background-elements">
-  <div class="blob blob-1"></div>
-  <div class="blob blob-2"></div>
-  <div class="blob blob-3"></div>
-</div>
 
 <div class="app-shell">
 
@@ -456,7 +451,17 @@
         <div class="month-nav-label" id="dataMonthLabel">2026年8月時点</div>
         <button class="month-nav-btn" id="dataNextMonth" aria-label="次の月">›</button>
       </div>
-      <div class="data-summary-grid" id="dataSummaryGrid"></div>
+      <div class="glass-card assets-card" id="assetsCard">
+        <div class="assets-total-row metric-row" id="assetsTotalRow" data-key="total_assets">
+          <span class="stat-label">総資産（貯金＋投資）</span>
+          <span class="assets-total" id="assetsTotal"></span>
+        </div>
+        <div class="assets-body">
+          <div class="donut-wrap"><canvas id="assetsDonut"></canvas></div>
+          <div class="assets-legend" id="assetsLegend"></div>
+        </div>
+        <div class="assets-custom" id="assetsCustom"></div>
+      </div>
 
       <div class="glass-card chart-card">
         <div class="chart-card-header">
@@ -470,6 +475,10 @@
         <div class="chart-card-header">
           <h2>我慢強さ</h2>
           <p class="hint-text">我慢額 ÷（支出額＋我慢額）</p>
+        </div>
+        <div class="gaman-total-row" id="gamanTotalRow">
+          <span class="stat-label">我慢金額（累計）</span>
+          <span class="gaman-total-amt" id="gamanTotalAmt"></span>
         </div>
         <div class="chart-wrap"><canvas id="ganmanStrengthChart"></canvas></div>
       </div>
