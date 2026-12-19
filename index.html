@@ -179,13 +179,25 @@
 
     <!-- ============ 家計簿 TAB ============ -->
     <section class="tab-panel" id="tab-kakeibo" data-tab="kakeibo">
-      <div class="glass-card chart-card">
+      <div class="glass-card chart-card balance-card">
         <div class="chart-card-header">
           <h2>収支の見通し</h2>
-          <p class="hint-text">残高の推移（点線は今日以降）</p>
+          <button class="btn-text" id="balanceToday">今日に戻す</button>
+        </div>
+        <div class="range-switch" id="balanceRangeSwitch" role="group" aria-label="表示期間">
+          <button data-range="1">1ヶ月</button>
+          <button data-range="3">3ヶ月</button>
+          <button data-range="6" class="active">6ヶ月</button>
+          <button data-range="12">1年</button>
+        </div>
+        <div class="balance-nav">
+          <button class="month-nav-btn" id="balancePrev" aria-label="前の月へずらす">‹</button>
+          <div class="balance-nav-label" id="balanceRangeLabel"></div>
+          <button class="month-nav-btn" id="balanceNext" aria-label="次の月へずらす">›</button>
         </div>
         <p class="chart-summary" id="balanceChartSummary"></p>
         <div class="chart-wrap balance-chart-wrap"><canvas id="balanceChart"></canvas></div>
+        <p class="hint-text">残高の推移（点線は今日以降の見込み。固定費・クレジットの引き落とし予定を含みます）</p>
       </div>
       <div class="month-nav">
         <button class="month-nav-btn" id="kakeiboPrevMonth" aria-label="前の月">‹</button>
@@ -352,6 +364,7 @@
           <div class="invest-chip"><span class="dot dot-seicho"></span>NISA(成長) <b id="investSeicho">¥0</b></div>
           <div class="invest-chip"><span class="dot dot-ideco"></span>iDeCo <b id="investIdeco">¥0</b></div>
         </div>
+        <p class="stat-sub" id="investStockNote"></p>
       </div>
 
       <div class="subtab-switch">
@@ -456,7 +469,7 @@
       <div class="glass-card chart-card">
         <div class="chart-card-header">
           <h2>我慢強さ</h2>
-          <p class="hint-text">我慢額 ÷ 支出額</p>
+          <p class="hint-text">我慢額 ÷（支出額＋我慢額）</p>
         </div>
         <div class="chart-wrap"><canvas id="ganmanStrengthChart"></canvas></div>
       </div>

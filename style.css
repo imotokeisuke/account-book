@@ -391,3 +391,24 @@ input[type="date"] { color-scheme: light; }
 @media (min-width: 540px) {
   .app-shell { border-left: 1px solid var(--card-border); border-right: 1px solid var(--card-border); }
 }
+
+
+/* ---------- 金額の見切れ対策 ---------- */
+.stat-grid > div { min-width: 0; }
+.stat-grid .stat-amount { white-space: nowrap; }
+
+/* ---------- 収支の見通し：期間切替・月送り ---------- */
+.range-switch { display: flex; gap: 6px; background: var(--surface-1); border-radius: var(--radius-sm); padding: 4px; }
+.range-switch button { flex: 1; background: none; border: none; color: var(--text-muted); font-size: 0.8rem; font-weight: 600; padding: 7px 2px; border-radius: 8px; cursor: pointer; transition: var(--transition); font-family: var(--font-body); }
+.range-switch button.active { background: #fff; color: var(--text-main); box-shadow: 0 2px 8px rgba(140,105,70,0.12); }
+.balance-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.balance-nav .month-nav-btn { width: 32px; height: 32px; flex-shrink: 0; }
+.balance-nav-label { font-family: var(--font-heading); font-weight: 700; font-size: 0.9rem; color: var(--text-main); text-align: center; }
+.projected-note { display: block; font-family: var(--font-body); font-size: 0.68rem; font-weight: 500; color: var(--coral); line-height: 1.2; }
+
+/* ---------- 支払い方法ごとの開閉 ---------- */
+.method-group-title.collapsible { cursor: pointer; user-select: none; }
+.group-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.group-count { font-size: 0.68rem; font-weight: 500; color: var(--text-faint); }
+.group-chevron { display: inline-flex; color: var(--text-faint); transition: transform 0.2s ease; }
+.month-group.collapsed .group-chevron { transform: rotate(-90deg); }

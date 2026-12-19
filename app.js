@@ -196,6 +196,7 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.dataset.tab === tab));
   if (tab === 'data') renderDataTab();
   if (tab === 'kakeibo') renderBalanceChart();
+  fitStatAmounts();
 }
 
 document.querySelectorAll('.subtab-switch').forEach(group => {
@@ -879,6 +880,7 @@ function renderUseTab() {
   bar.classList.toggle('over', limit > 0 && monthTotal > limit);
 
   document.getElementById('useLimitInput').value = limit || '';
+  fitStatAmounts();
 
   renderHistoryGrouped(document.getElementById('useHistory'), monthItems, {
     onItemClick: openUseEditModal,
@@ -1215,6 +1217,64 @@ function renderPlainList(container, items, onClick) {
   });
 }
 
+// 支払い方法ごとの明細の開閉（状態は端末に保存）
+let expenseCollapsed = load('expenseGroupCollapsed', {});
+function makeGroupCollapsible(groupWrap, key, count) {
+  const title = groupWrap.querySelector('.method-group-title');
+  const list = groupWrap.querySelector('.history-list');
+  if (!title || !list) return;
+  title.classList.add('collapsible');
+  const amountEl = title.lastElementChild;
+  const right = document.createElement('span');
+  right.className = 'group-right';
+  title.insertBefore(right, amountEl);
+  const cnt = document.createElement('span');
+  cnt.className = 'group-count';
+  cnt.textContent = `${count}件`;
+  const chevron = document.createElement('span');
+  chevron.className = 'group-chevron';
+  chevron.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+  right.append(cnt, amountEl, chevron);
+  const apply = collapsed => {
+    list.classList.toggle('hidden', collapsed);
+    groupWrap.classList.toggle('collapsed', collapsed);
+  };
+  apply(!!expenseCollapsed[key]);
+  title.addEventListener('click', e => {
+    if (e.target.closest('.group-check')) return;
+    const collapsed = !list.classList.contains('hidden');
+    apply(collapsed);
+    expenseCollapsed[key] = collapsed;
+    save('expenseGroupCollapsed', expenseCollapsed);
+  });
+}
+
+// 金額の桁数が多くても見切れないよう、はみ出す場合は文字サイズを自動で縮める（同じ行の項目は同じサイズに揃える）
+function fitAmountGroup(els) {
+  const visible = els.filter(el => el && el.offsetParent !== null);
+  if (!visible.length) return;
+  visible.forEach(el => { el.style.fontSize = ''; });
+  let size = Infinity;
+  visible.forEach(el => {
+    const parent = el.parentElement;
+    const cs = getComputedStyle(parent);
+    const avail = parent.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    let fs = parseFloat(getComputedStyle(el).fontSize);
+    el.style.fontSize = fs + 'px';
+    while (el.scrollWidth > avail + 0.5 && fs > 9) { fs -= 0.5; el.style.fontSize = fs + 'px'; }
+    size = Math.min(size, fs);
+  });
+  visible.forEach(el => { el.style.fontSize = size + 'px'; });
+}
+function fitStatAmounts() {
+  ['#tab-kakeibo .stat-grid', '#tab-use .stat-grid'].forEach(sel => {
+    const grid = document.querySelector(sel);
+    if (grid) fitAmountGroup(Array.from(grid.querySelectorAll('.stat-amount')));
+  });
+  document.querySelectorAll('#dataSummaryGrid .metric-card .stat-amount').forEach(el => fitAmountGroup([el]));
+}
+window.addEventListener('resize', fitStatAmounts);
+
 // 支出一覧のチェック対象は expenseData（手入力・固定費）と useData（使用タブ連携分）の両方にまたがるため、
 // どちらにあるかを探して切り替える
 function toggleExpenseOrUseChecked(id) {
@@ -1230,28 +1290,26 @@ function toggleExpenseOrUseChecked(id) {
    - 今日を基準に「前2ヶ月〜先3ヶ月」の6ヶ月を表示（点線＝今日以降の見込み）
 --------------------------------------------------------- */
 let balanceChart = null;
-const BALANCE_PAST_MONTHS = 2;
-const BALANCE_FUTURE_MONTHS = 3;
+let balanceRange = 6;     // 表示する月数（1 / 3 / 6 / 12）
+let balanceOffset = 0;    // 初期位置から何ヶ月ずらしているか
+// 範囲ごとの「今月より何ヶ月前から表示するか」（過去と将来の両方が見えるようにする）
+const BALANCE_PAST_MONTHS = { 1: 0, 3: 1, 6: 2, 12: 4 };
 
 function isKakeiboTabActive() {
   return document.querySelector('.tab-panel[data-tab="kakeibo"]').classList.contains('active');
 }
 
+function balanceWindow() {
+  const startYm = addMonths(currentMonthKey(), -BALANCE_PAST_MONTHS[balanceRange] + balanceOffset);
+  const endYm = addMonths(startYm, balanceRange - 1);
+  return { startYm, endYm };
+}
+
 function buildBalanceSeries() {
-  const cur = currentMonthKey();
-  const startYm = addMonths(cur, -BALANCE_PAST_MONTHS);
-  const endYm = addMonths(cur, BALANCE_FUTURE_MONTHS);
-  // 今月以降の固定費も見通しに含めるため、先の月の分まで生成しておく
-  for (let i = 0; i <= BALANCE_FUTURE_MONTHS; i++) ensureKakeiboFixedForMonth(addMonths(cur, i));
-
+  const { startYm, endYm } = balanceWindow();
   const start = `${startYm}-01`;
-  const [ey, em] = endYm.split('-').map(Number);
-  const end = `${endYm}-${pad2(daysInMonth(ey, em))}`;
-
-  const events = [];
-  incomeData.forEach(i => events.push({ date: i.date, delta: i.price, name: i.name }));
-  expenseData.forEach(i => events.push({ date: i.date, delta: -i.price, name: i.name }));
-  useData.forEach(i => events.push({ date: settlementDateOf(i), delta: -i.price, name: i.name + (isCreditMethod(i.method) ? '（' + i.method + '引き落とし）' : '') }));
+  const end = monthEndCutoff(endYm);
+  const events = buildCashEvents(end);
 
   let balance = 0;
   const byDate = {};
@@ -1275,26 +1333,48 @@ function buildBalanceSeries() {
     values.push(balance);
     cursor.setDate(cursor.getDate() + 1);
   }
-  return { labels, values, namesByDate, todayIdx: labels.indexOf(todayStr()) };
+  return { labels, values, namesByDate, todayIdx: labels.indexOf(todayStr()), startYm, endYm };
 }
 
 function renderBalanceChart() {
   if (typeof Chart === 'undefined') return;
   const canvas = document.getElementById('balanceChart');
   if (!canvas) return;
-  const { labels, values, namesByDate, todayIdx } = buildBalanceSeries();
-  const yenShort = v => (Math.abs(v) >= 10000 ? (v / 10000) + '万' : v) ;
+  const { labels, values, namesByDate, todayIdx, startYm, endYm } = buildBalanceSeries();
+  const yenShort = v => (Math.abs(v) >= 1e8 ? +(v / 1e8).toFixed(1) + '億' : Math.abs(v) >= 10000 ? +(v / 10000).toFixed(1) + '万' : v);
+  const md = d => `${parseInt(d.slice(5, 7), 10)}/${parseInt(d.slice(8), 10)}`;
+
+  // 期間ラベルと範囲ボタンの状態
+  document.getElementById('balanceRangeLabel').textContent = balanceRange === 1
+    ? formatMonthLabel(startYm)
+    : `${formatMonthLabel(startYm)}〜${formatMonthLabel(endYm)}`;
+  document.querySelectorAll('#balanceRangeSwitch button').forEach(btn => {
+    btn.classList.toggle('active', parseInt(btn.dataset.range, 10) === balanceRange);
+  });
 
   // サマリー（今日の残高・最低残高・期末の残高）
-  let summary = '';
-  if (todayIdx >= 0) {
-    let minV = Infinity, minI = todayIdx;
-    for (let i = todayIdx; i < values.length; i++) if (values[i] < minV) { minV = values[i]; minI = i; }
-    const md = labels[minI].slice(5).replace('-', '/').replace(/^0/, '').replace('/0', '/');
-    const lastLabel = formatMonthLabel(labels[labels.length - 1].slice(0, 7));
-    summary = `今日 ¥${fmt(values[todayIdx])} → ${lastLabel}末 ¥${fmt(values[values.length - 1])}　最低 ¥${fmt(minV)}（${md}）`;
-  }
-  document.getElementById('balanceChartSummary').textContent = summary;
+  const from = todayIdx >= 0 ? todayIdx : 0;
+  let minV = Infinity, minI = from;
+  for (let i = from; i < values.length; i++) if (values[i] < minV) { minV = values[i]; minI = i; }
+  const head = todayIdx >= 0 ? `今日 ¥${fmt(values[todayIdx])}` : `期間初 ¥${fmt(values[0])}`;
+  const lastLabel = formatMonthLabel(labels[labels.length - 1].slice(0, 7));
+  document.getElementById('balanceChartSummary').textContent =
+    `${head} → ${lastLabel}末 ¥${fmt(values[values.length - 1])}　最低 ¥${fmt(minV)}（${md(labels[minI])}）`;
+
+  // 今日以降（または期間全体が未来）は点線にする
+  let dashFrom = labels.findIndex(l => l >= todayStr());
+  if (dashFrom === -1) dashFrom = Infinity;
+
+  const showTick = i => {
+    const l = labels[i];
+    if (!l) return false;
+    const d = parseInt(l.slice(8), 10);
+    return balanceRange === 1 ? [1, 5, 10, 15, 20, 25].includes(d) : d === 1;
+  };
+  const tickText = i => {
+    const l = labels[i];
+    return balanceRange === 1 ? parseInt(l.slice(8), 10) + '日' : parseInt(l.slice(5, 7), 10) + '月';
+  };
 
   const todayLine = {
     id: 'todayLine',
@@ -1326,7 +1406,7 @@ function renderBalanceChart() {
         pointHoverRadius: 4,
         tension: 0,
         fill: { target: { value: 0 }, above: 'rgba(138,108,192,0.14)', below: 'rgba(209,89,74,0.16)' },
-        segment: { borderDash: c => (c.p0DataIndex >= todayIdx ? [5, 4] : undefined) }
+        segment: { borderDash: c => (c.p0DataIndex >= dashFrom ? [5, 4] : undefined) }
       }]
     },
     options: {
@@ -1347,10 +1427,10 @@ function renderBalanceChart() {
       },
       scales: {
         x: {
-          grid: { color: c => (labels[c.index] && labels[c.index].endsWith('-01') ? 'rgba(90,70,45,0.12)' : 'transparent') },
+          grid: { color: c => (showTick(c.index) ? 'rgba(90,70,45,0.12)' : 'transparent') },
           ticks: {
             autoSkip: false, maxRotation: 0, color: '#8a7c6c', font: { size: 10 },
-            callback: (v, i) => (labels[i] && labels[i].endsWith('-01') ? parseInt(labels[i].slice(5, 7), 10) + '月' : '')
+            callback: (v, i) => (showTick(i) ? tickText(i) : '')
           }
         },
         y: {
@@ -1362,6 +1442,18 @@ function renderBalanceChart() {
     plugins: [todayLine]
   });
 }
+
+// 期間・位置の切り替え
+document.querySelectorAll('#balanceRangeSwitch button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    balanceRange = parseInt(btn.dataset.range, 10);
+    balanceOffset = 0;
+    renderBalanceChart();
+  });
+});
+document.getElementById('balancePrev').addEventListener('click', () => { balanceOffset -= 1; renderBalanceChart(); });
+document.getElementById('balanceNext').addEventListener('click', () => { balanceOffset += 1; renderBalanceChart(); });
+document.getElementById('balanceToday').addEventListener('click', () => { balanceOffset = 0; renderBalanceChart(); });
 
 function renderKakeiboTab() {
   document.getElementById('kakeiboMonthLabel').textContent = formatMonthLabel(kakeiboViewMonth);
@@ -1429,6 +1521,7 @@ function renderKakeiboTab() {
         groupWrap.appendChild(list);
         renderPlainList(list, items, (id, isLinked) => { if (isLinked) openUseEditModal(id); else openExpenseEditModal(id); });
         expenseWrap.appendChild(groupWrap);
+        makeGroupCollapsible(groupWrap, m.name, items.length);
         groupWrap.querySelector('.group-check').addEventListener('click', () => {
           creditGroupChecks[groupKey] = !creditGroupChecks[groupKey];
           saveAll();
@@ -1443,6 +1536,7 @@ function renderKakeiboTab() {
           (id, isLinked) => { if (isLinked) openUseEditModal(id); else openExpenseEditModal(id); }
         );
         expenseWrap.appendChild(groupWrap);
+        makeGroupCollapsible(groupWrap, m.name, items.length);
       }
     });
     const knownNames = paymentMethods.map(m => m.name);
@@ -1458,8 +1552,10 @@ function renderKakeiboTab() {
         toggleExpenseOrUseChecked,
         (id, isLinked) => { if (isLinked) openUseEditModal(id); else openExpenseEditModal(id); });
       expenseWrap.appendChild(groupWrap);
+      makeGroupCollapsible(groupWrap, 'その他', noMethod.length);
     }
   }
+  fitStatAmounts();
 
 
   // 固定費一覧（月に依存せず全件表示）
@@ -1749,7 +1845,12 @@ function renderInvestTab() {
   renderHoldings();
   const byCategory = { tsumitate: 0, seicho: 0, ideco: 0 };
   investData.forEach(i => { byCategory[i.category] = (byCategory[i.category] || 0) + i.price; });
+  // 個別株は NISA（成長）で購入する扱い。保有中の株の取得額を成長枠に含める
+  const stockCost = computeHoldings().holdings.reduce((sum, h) => sum + h.cost, 0);
+  byCategory.seicho += stockCost;
   const total = byCategory.tsumitate + byCategory.seicho + byCategory.ideco;
+  const noteEl = document.getElementById('investStockNote');
+  if (noteEl) noteEl.textContent = stockCost > 0 ? `NISA(成長)には個別株の取得額（保有分）¥${fmt(stockCost)}を含みます` : '';
   document.getElementById('investTotal').textContent = fmt(total);
   document.getElementById('investTsumitate').textContent = '¥' + fmt(byCategory.tsumitate);
   document.getElementById('investSeicho').textContent = '¥' + fmt(byCategory.seicho);
@@ -1799,20 +1900,81 @@ const BASE_METRICS = {
   gaman: { label: '我慢金額（累計）', calc: cutoff => gamanAsOf(cutoff) }
 };
 
+// ---- 見通し対応の集計（実績＋今後の予定を、グラフと同じ元データから計算する）----
+// 今月より先の月は、まだ生成されていない固定費を「予定」として仮に含める（データは保存しない）
+function futureFixedKakeiboEvents(endYm) {
+  const out = [];
+  const log = load(KEYS.fixedLog, []);
+  let m = addMonths(currentMonthKey(), 1);
+  let guard = 0;
+  while (m <= endYm && guard++ < 600) {
+    const [y, mo] = m.split('-').map(Number);
+    const last = daysInMonth(y, mo);
+    fixedCosts.forEach(fc => {
+      if (log.includes(`k_${fc.id}_${m}`)) return;
+      const date = `${m}-${pad2(Math.min(parseInt(fc.day, 10), last))}`;
+      const amount = fc.type === 'expense' ? (fc.totalPrice != null ? fc.totalPrice : fc.price) : fc.price;
+      out.push({ date, delta: fc.type === 'income' ? amount : -amount, name: fc.name + '（固定費）', projected: true });
+    });
+    m = addMonths(m, 1);
+  }
+  return out;
+}
+// 現金の動き（残高が変わるもの）の一覧。現金支出は当日、クレジットは引き落とし日、株の売却代金は売却日
+function buildCashEvents(endDate) {
+  ensureKakeiboFixedForMonth(currentMonthKey());
+  const events = [];
+  incomeData.forEach(i => events.push({ date: i.date, delta: i.price, name: i.name }));
+  expenseData.forEach(i => events.push({ date: i.date, delta: -i.price, name: i.name }));
+  useData.forEach(i => events.push({
+    date: settlementDateOf(i), delta: -i.price,
+    name: i.name + (isCreditMethod(i.method) ? '（' + i.method + '引き落とし）' : '')
+  }));
+  computeHoldings().sales.forEach(x => events.push({
+    date: x.date, delta: x.price * x.soldShares, name: x.name + '（株売却）'
+  }));
+  const endYm = monthKeyOf(endDate);
+  futureFixedKakeiboEvents(endYm).forEach(e => events.push(e));
+  return events;
+}
 function incomeAsOf(cutoff) {
-  return incomeData.filter(i => i.date <= cutoff).reduce((s, i) => s + i.price, 0);
+  return buildCashEvents(cutoff).filter(e => e.date <= cutoff && e.delta > 0).reduce((s, e) => s + e.delta, 0);
 }
 function expenseAsOf(cutoff) {
-  const manual = expenseData.filter(i => i.date <= cutoff).reduce((s, i) => s + i.price, 0);
-  // クレジット決済分は引き落とし日（使用月の翌月）ベースで計上する
-  const used = useData.filter(i => settlementDateOf(i) <= cutoff).reduce((s, i) => s + i.price, 0);
-  return manual + used;
+  return buildCashEvents(cutoff).filter(e => e.date <= cutoff && e.delta < 0).reduce((s, e) => s - e.delta, 0);
 }
 function savingsAsOf(cutoff) {
-  return incomeAsOf(cutoff) - expenseAsOf(cutoff);
+  return buildCashEvents(cutoff).filter(e => e.date <= cutoff).reduce((s, e) => s + e.delta, 0);
+}
+// 積立の固定費（今月より先の月は予定として仮に含める）
+function futureInvestFixedAsOf(cutoff, categories) {
+  const log = load(KEYS.fixedLog, []);
+  const endYm = monthKeyOf(cutoff);
+  let sum = 0;
+  let m = addMonths(currentMonthKey(), 1);
+  let guard = 0;
+  while (m <= endYm && guard++ < 600) {
+    const [y, mo] = m.split('-').map(Number);
+    const last = daysInMonth(y, mo);
+    investFixed.forEach(fc => {
+      if (!categories.includes(fc.category) || log.includes(`i_${fc.id}_${m}`)) return;
+      const date = `${m}-${pad2(Math.min(parseInt(fc.day, 10), last))}`;
+      if (date <= cutoff) sum += fc.price;
+    });
+    m = addMonths(m, 1);
+  }
+  return sum;
+}
+// 個別株は「NISA（成長）」で購入する扱い。保有中の株の取得額を成長枠の資産として計上する
+function stockCostAsOf(cutoff) {
+  return computeHoldings(stockTrades.filter(t => t.date <= cutoff)).holdings.reduce((s, h) => s + h.cost, 0);
+}
+function investBaseAsOf(cutoff, categories) {
+  const recorded = investData.filter(i => i.date <= cutoff && categories.includes(i.category)).reduce((s, i) => s + i.price, 0);
+  return recorded + futureInvestFixedAsOf(cutoff, categories);
 }
 function investAsOf(cutoff, categories) {
-  return investData.filter(i => i.date <= cutoff && categories.includes(i.category)).reduce((s, i) => s + i.price, 0);
+  return investBaseAsOf(cutoff, categories) + (categories.includes('seicho') ? stockCostAsOf(cutoff) : 0);
 }
 function gamanAsOf(cutoff) {
   return gamanData.filter(i => i.date <= cutoff).reduce((s, i) => s + i.price, 0);
@@ -1845,9 +2007,7 @@ function lastNMonthKeysEndingAt(endYm, n) {
 }
 function monthEndCutoff(ym) {
   const [y, m] = ym.split('-').map(Number);
-  const lastDay = daysInMonth(y, m);
-  const end = `${ym}-${pad2(lastDay)}`;
-  return end < todayStr() ? end : todayStr();
+  return `${ym}-${pad2(daysInMonth(y, m))}`;
 }
 
 // 指標の内訳（タップした際に表示する内容）
@@ -1872,8 +2032,9 @@ function getMetricBreakdownRows(metric, cutoff) {
       ];
     case 'nisa':
       return [
-        { label: 'NISA（積立）', value: investAsOf(cutoff, ['tsumitate']) },
-        { label: 'NISA（成長）', value: investAsOf(cutoff, ['seicho']) }
+        { label: 'NISA（積立）', value: investBaseAsOf(cutoff, ['tsumitate']) },
+        { label: 'NISA（成長）積立枠の記録', value: investBaseAsOf(cutoff, ['seicho']) },
+        { label: 'NISA（成長）個別株の取得額（保有分）', value: stockCostAsOf(cutoff) }
       ];
     case 'ideco':
       return [
@@ -1890,32 +2051,30 @@ function getMetricBreakdownRows(metric, cutoff) {
   }
 }
 // 収入合計・支出合計が「どの月の、何の数字の合計なのか」を月ごとに遡って確認できるようにする
+// （貯金額・収支の見通しグラフと同じ元データ。今月より先は固定費などの予定を含む）
 function getMonthlyIncomeExpenseBreakdown(uptoMonth) {
-  const allDates = [
-    ...incomeData.map(i => i.date),
-    ...expenseData.map(i => i.date),
-    ...useData.map(i => settlementDateOf(i))
-  ];
-  if (allDates.length === 0) return [];
-  let minMonth = monthKeyOf(allDates[0]);
-  allDates.forEach(d => { const m = monthKeyOf(d); if (m < minMonth) minMonth = m; });
-
+  const endDate = monthEndCutoff(uptoMonth);
+  const events = buildCashEvents(endDate).filter(e => e.date <= endDate);
+  if (events.length === 0) return [];
+  let minMonth = monthKeyOf(events[0].date);
+  events.forEach(e => { const m = monthKeyOf(e.date); if (m < minMonth) minMonth = m; });
+  const byMonth = {};
+  events.forEach(e => {
+    const m = monthKeyOf(e.date);
+    const r = byMonth[m] || (byMonth[m] = { income: 0, expense: 0 });
+    if (e.delta > 0) r.income += e.delta; else r.expense -= e.delta;
+  });
   const months = [];
   let cursor = minMonth;
   let guard = 0;
-  while (cursor <= uptoMonth && guard < 600) {
-    months.push(cursor);
-    cursor = addMonths(cursor, 1);
-    guard++;
-  }
-  return months.map(m => {
-    const start = `${m}-01`;
-    const end = monthEndCutoff(m);
-    const income = incomeData.filter(i => i.date >= start && i.date <= end).reduce((s, i) => s + i.price, 0);
-    const manualExpense = expenseData.filter(i => i.date >= start && i.date <= end).reduce((s, i) => s + i.price, 0);
-    const useExpense = useData.filter(i => { const sd = settlementDateOf(i); return sd >= start && sd <= end; }).reduce((s, i) => s + i.price, 0);
-    return { month: m, income, expense: manualExpense + useExpense };
-  });
+  while (cursor <= uptoMonth && guard++ < 600) { months.push(cursor); cursor = addMonths(cursor, 1); }
+  return months.map(m => ({ month: m, income: (byMonth[m] || {}).income || 0, expense: (byMonth[m] || {}).expense || 0 }));
+}
+
+// データタブの表示時点の文言（月末日基準。今日より先なら見込みを含む旨を併記）
+function dataAsOfLabel() {
+  const projected = monthEndCutoff(dataViewMonth) > todayStr();
+  return `${formatMonthLabel(dataViewMonth)}末時点${projected ? '（見込み含む）' : ''}`;
 }
 
 function openSavingsBreakdownModal(cutoff) {
@@ -1935,7 +2094,7 @@ function openSavingsBreakdownModal(cutoff) {
       </div>`).join('');
   openModal(`
     <h3>貯金額の内訳</h3>
-    <p class="hint-text">${formatMonthLabel(dataViewMonth)}時点・月ごとの収入と支出（使用タブのクレジット利用は引き落とし月に含めています）</p>
+    <p class="hint-text">${dataAsOfLabel()}・月ごとの収入と支出（クレジット利用は引き落とし月、株の売却代金は収入に含めています。今月より先は固定費などの予定を含みます）</p>
     <div class="metric-manage-list breakdown-monthly-list">${rowsHTML}</div>
     <div class="breakdown-total">収入合計：¥${fmt(totalIncome)}</div>
     <div class="breakdown-total">支出合計：¥${fmt(totalExpense)}</div>
@@ -1954,7 +2113,7 @@ function openMetricBreakdownModal(metric, cutoff) {
   const total = getMetricValueAsOf(metric.key, cutoff);
   openModal(`
     <h3>${escapeHTML(metric.label)}の内訳</h3>
-    <p class="hint-text">${formatMonthLabel(dataViewMonth)}時点</p>
+    <p class="hint-text">${dataAsOfLabel()}</p>
     <div class="metric-manage-list">
       ${rows.map(r => `<div class="metric-manage-item"><span>${escapeHTML(r.label)}</span><span>${r.isCount ? r.value + '件' : (r.negative ? '-' : '') + '¥' + fmt(r.value)}</span></div>`).join('')}
     </div>
@@ -1978,7 +2137,10 @@ document.getElementById('dataNextMonth').addEventListener('click', () => { dataV
 
 function renderDataTab() {
   const cutoff = monthEndCutoff(dataViewMonth);
-  document.getElementById('dataMonthLabel').textContent = formatMonthLabel(dataViewMonth) + '時点';
+  {
+    const projected = monthEndCutoff(dataViewMonth) > todayStr();
+    document.getElementById('dataMonthLabel').innerHTML = `${formatMonthLabel(dataViewMonth)}末時点${projected ? '<small class="projected-note">見込みを含む</small>' : ''}`;
+  }
   const metrics = getAllMetrics();
 
   const grid = document.getElementById('dataSummaryGrid');
@@ -1987,6 +2149,7 @@ function renderDataTab() {
       <span class="stat-label">${escapeHTML(m.label)}</span>
       <div class="stat-amount"><span class="yen">¥</span>${fmt(getMetricValueAsOf(m.key, cutoff))}</div>
     </div>`).join('');
+  fitStatAmounts();
   grid.querySelectorAll('.metric-card').forEach(card => {
     card.addEventListener('click', () => {
       const metric = metrics.find(m => m.key === card.dataset.key);
@@ -2029,47 +2192,62 @@ function renderTrendChart(metricKey) {
       responsive: true, maintainAspectRatio: false,
       plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => '¥' + fmt(c.raw) } } },
       scales: {
-        x: { grid: { display: false }, ticks: { color: '#94a3b8', font: { family: 'Noto Sans JP' } } },
-        y: { grid: { color: 'rgba(255,255,255,0.06)' }, ticks: { color: '#94a3b8', callback: v => '¥' + currencyFormatter.format(v) } }
+        x: { grid: { display: false }, ticks: { color: '#8a7c6c', font: { family: 'Noto Sans JP' } } },
+        y: { grid: { color: 'rgba(90,70,45,0.08)' }, ticks: { color: '#8a7c6c', callback: v => '¥' + currencyFormatter.format(v) } }
       }
     }
   });
 }
 
-// 我慢強さ＝その月の我慢額 ÷ その月の支出額（同一月・使用日ベースで算出。決済のタイミングはずらさない）
+// 我慢強さ＝その月の我慢額 ÷（その月の支出額＋我慢額）。支出額は使用日・記録日ベース（決済のタイミングはずらさない）
+// 棒グラフ＝その月に我慢した金額、折れ線＝我慢強さ（%）
 function renderStrengthChart() {
   if (typeof Chart === 'undefined') return;
   const months = lastNMonthKeysEndingAt(dataViewMonth, 6);
   const labels = months.map(m => m.slice(5) + '月');
-  const values = months.map(m => {
+  const gamanAmounts = [];
+  const ratios = [];
+  months.forEach(m => {
     const start = `${m}-01`;
     const [y, mo] = m.split('-').map(Number);
     const end = `${m}-${pad2(daysInMonth(y, mo))}`;
     const monthGaman = gamanData.filter(i => i.date >= start && i.date <= end).reduce((s, i) => s + i.price, 0);
     const monthExpense = expenseData.filter(i => i.date >= start && i.date <= end).reduce((s, i) => s + i.price, 0)
       + useData.filter(i => i.date >= start && i.date <= end).reduce((s, i) => s + i.price, 0);
-    return monthExpense > 0 ? Math.round((monthGaman / monthExpense) * 1000) / 10 : 0;
+    const denom = monthExpense + monthGaman;
+    gamanAmounts.push(monthGaman);
+    ratios.push(denom > 0 ? Math.round((monthGaman / denom) * 1000) / 10 : 0);
   });
 
+  const tick = '#8a7c6c';
+  const yenShort = v => (Math.abs(v) >= 10000 ? (v / 10000) + '万' : v);
   const ctx = document.getElementById('ganmanStrengthChart').getContext('2d');
   if (strengthChart) strengthChart.destroy();
   strengthChart = new Chart(ctx, {
-    type: 'line',
     data: {
       labels,
-      datasets: [{
-        data: values,
-        borderColor: '#3b82f6',
-        backgroundColor: 'rgba(59,130,246,0.15)',
-        fill: true, tension: 0.35, pointRadius: 4, pointBackgroundColor: '#3b82f6'
-      }]
+      datasets: [
+        {
+          type: 'line', label: '我慢強さ（%）', data: ratios, yAxisID: 'y1', order: 0,
+          borderColor: '#4f7fb5', backgroundColor: 'rgba(79,127,181,0.15)',
+          tension: 0.3, pointRadius: 4, pointBackgroundColor: '#4f7fb5'
+        },
+        {
+          type: 'bar', label: '我慢した金額', data: gamanAmounts, yAxisID: 'y', order: 1,
+          backgroundColor: 'rgba(226,121,75,0.45)', borderRadius: 6, maxBarThickness: 30
+        }
+      ]
     },
     options: {
       responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => c.raw + '%' } } },
+      plugins: {
+        legend: { display: true, position: 'bottom', labels: { boxWidth: 12, font: { size: 11 }, color: tick } },
+        tooltip: { callbacks: { label: c => c.dataset.yAxisID === 'y1' ? `我慢強さ ${c.raw}%` : `我慢した金額 ¥${fmt(c.raw)}` } }
+      },
       scales: {
-        x: { grid: { display: false }, ticks: { color: '#94a3b8', font: { family: 'Noto Sans JP' } } },
-        y: { grid: { color: 'rgba(255,255,255,0.06)' }, ticks: { color: '#94a3b8', callback: v => v + '%' } }
+        x: { grid: { display: false }, ticks: { color: tick, font: { family: 'Noto Sans JP' } } },
+        y: { position: 'left', beginAtZero: true, grid: { color: 'rgba(90,70,45,0.08)' }, ticks: { color: tick, callback: v => '¥' + yenShort(v) } },
+        y1: { position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false }, ticks: { color: '#4f7fb5', callback: v => v + '%' } }
       }
     }
   });
